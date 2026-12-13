@@ -77,6 +77,10 @@ type Part struct {
 	IsError    bool
 	Images     []Part         // the images the tool returned beside its text
 	Standalone map[string]any // native Responses notification with no call ID
+	// toolOrder records the byte length of each nonempty text block and
+	// zero for each image, in source order. Read the actual content from
+	// Text and Images, so a later edit cannot bring an old image back.
+	toolOrder []int
 	// Audio is the recordings the tool returned (a Chat tool message's
 	// input_audio parts), as File parts with an audio/* type: a Gemini
 	// upstream is given them inline after the response, as its images;
@@ -1257,15 +1261,19 @@ func stringOrText(raw json.RawMessage) string {
 // ("[attachment audio/wav]", as a Chat user's input_audio is told of to an
 // upstream that can't hear it), so an upstream given the text alone knows
 // the tool returned one; a Gemini upstream is given the recording too.
-func toolOutput(raw json.RawMessage) (string, []Part, []Part) {
-	text := stringOrText(raw)
+// For Responses, keep the block boundaries as well as the merged text
+// (#10033, #10036). Decode the source only after its block type is known.
+func toolOutput(raw json.RawMessage) (text string, images, audio []Part, order []int) {
+	if len(raw) == 0 || raw[0] != '[' {
+		return stringOrText(raw), nil, nil, nil
+	}
 	var blocks []struct {
-		Type   string `json:"type"`
-		Source *struct {
-			MediaType string `json:"media_type"`
-			Data      string `json:"data"`
-			URL       string `json:"url"`
-		} `json:"source"`
+		Type       string          `json:"type"`
+		Text       string          `json:"text"`
+		ToolName   string          `json:"tool_name"`
+		Title      string          `json:"title"`
+		Source     json.RawMessage `json:"source"`
+		Content    json.RawMessage `json:"content"`
 		ImageURL   json.RawMessage `json:"image_url"`
 		Detail     string          `json:"detail"` // a Responses input_image's
 		InputAudio struct {
@@ -1273,17 +1281,49 @@ func toolOutput(raw json.RawMessage) (string, []Part, []Part) {
 			Format string `json:"format"`
 		} `json:"input_audio"`
 	}
-	if len(raw) == 0 || raw[0] != '[' || decodeJSON(raw, &blocks) != nil {
-		return text, nil, nil
+
+	if decodeJSON(raw, &blocks) != nil {
+		return stringOrText(raw), nil, nil, nil
 	}
-	var images, audio []Part
+	var merged strings.Builder
 	for _, b := range blocks {
+		before, pics := merged.Len(), len(images)
 		switch b.Type {
+		case "text", "input_text", "output_text":
+			merged.WriteString(b.Text)
+		case "tool_reference":
+			if before > 0 {
+				merged.WriteByte('\n')
+			}
+			merged.WriteString(toolLoadedText(b.ToolName))
+		case "search_result":
+			// A search source is a string, unlike an image's source object.
+			// Keep the source with the words it identifies.
+			var source string
+			decodeJSON(b.Source, &source)
+			merged.WriteString("[search result")
+			if b.Title != "" {
+				merged.WriteString(" " + b.Title)
+			}
+			if source != "" {
+				merged.WriteString(" " + source)
+			}
+			merged.WriteString("]")
+			if body := stringOrText(b.Content); body != "" {
+				merged.WriteString("\n" + body)
+			}
 		case "image":
-			if s := b.Source; s != nil && s.Data != "" {
-				images = append(images, Part{Kind: Image, MediaType: s.MediaType, Data: s.Data})
-			} else if s != nil && s.URL != "" {
-				images = append(images, Part{Kind: Image, URL: s.URL})
+			var src struct {
+				MediaType string `json:"media_type"`
+				Data      string `json:"data"`
+				URL       string `json:"url"`
+			}
+			if decodeJSON(b.Source, &src) == nil {
+				if src.Data != "" {
+					images = append(images, Part{Kind: Image, MediaType: src.MediaType, Data: src.Data})
+				} else if src.URL != "" {
+					images = append(images, Part{Kind: Image, URL: src.URL})
+				}
 			}
 		case "input_image", "image_url":
 			var u string
@@ -1309,6 +1349,23 @@ func toolOutput(raw json.RawMessage) (string, []Part, []Part) {
 				audio = append(audio, Part{Kind: File, MediaType: audioType(b.InputAudio.Format), Data: b.InputAudio.Data})
 			}
 		}
+
+		if n := merged.Len() - before; n > 0 {
+			// A tool reference belongs to the preceding words only when
+			// there is no intervening image.
+			if b.Type == "tool_reference" && len(order) > 0 && order[len(order)-1] > 0 {
+				order[len(order)-1] += n
+			} else {
+				order = append(order, n)
+			}
+		} else if len(images) > pics {
+			order = append(order, 0)
+		}
+	}
+	text = merged.String()
+	// A recording adds a notice to the merged text below.
+	if len(order) < 2 || len(audio) > 0 {
+		order = nil
 	}
 	for _, a := range audio {
 		if text != "" {
@@ -1316,7 +1373,7 @@ func toolOutput(raw json.RawMessage) (string, []Part, []Part) {
 		}
 		text += attachmentText(a)
 	}
-	return text, images, audio
+	return text, images, audio, order
 }
 
 // effortOf normalises the reasoning effort names the APIs use.

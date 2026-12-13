@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tidwall/gjson"
 	"github.com/yetone/magpie/internal/claudeseal"
@@ -503,8 +504,8 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 			case (it.Type == "function_call_output" || it.Type == "custom_tool_call_output") && facts:
 				r.Messages = append(r.Messages, Message{Role: "user", Parts: []Part{{Kind: ToolResult, CallID: it.CallID}}})
 			case it.Type == "function_call_output" || it.Type == "custom_tool_call_output":
-				out, images, audio := toolOutput(it.Output)
-				part := Part{Kind: ToolResult, CallID: it.CallID, Text: out, Images: images, Audio: audio}
+				out, images, audio, blocks := toolOutput(it.Output)
+				part := Part{Kind: ToolResult, CallID: it.CallID, Text: out, Images: images, Audio: audio, toolOrder: blocks}
 				if it.CallID == "" {
 					// Native account requests may still need translation to
 					// collect a streamed response for a non-streaming client.
@@ -900,6 +901,51 @@ func joinToolRuns(body []byte) []byte {
 	return encoded
 }
 
+// responseToolBlocks serves both a call's output and an orphan promoted
+// to a user message. A later pass may move images or rewrite text. If the
+// boundaries no longer fit, send the current contents in merged form.
+func responseToolBlocks(text string, images []Part, order []int) []map[string]any {
+	var items []map[string]any
+	addText := func(s string) { items = append(items, map[string]any{"type": "input_text", "text": s}) }
+	addImage := func(im Part) {
+		items = append(items, map[string]any{"type": "input_image", "detail": responsesDetail(im.Detail), "image_url": dataURL(im)})
+	}
+	if len(order) > 1 {
+		n, pics := 0, 0
+		for _, size := range order {
+			if size == 0 {
+				pics++
+			} else {
+				n += size
+				if n < len(text) && !utf8.RuneStart(text[n]) {
+					// A rewrite of the same byte length moved a rune boundary.
+					n = -1
+					break
+				}
+			}
+		}
+		if n == len(text) && pics == len(images) {
+			for _, size := range order {
+				if size == 0 {
+					addImage(images[0])
+					images = images[1:]
+				} else {
+					addText(text[:size])
+					text = text[size:]
+				}
+			}
+			return items
+		}
+	}
+	if text != "" {
+		addText(text)
+	}
+	for _, im := range images {
+		addImage(im)
+	}
+	return items
+}
+
 // orphanedToolOutputs turns a tool result with no call ID into a user message.
 // Codex uses standalone outputs for cross-thread notifications. Backends
 // requiring paired outputs still need the delivered text, without a fake call ID.
@@ -952,14 +998,8 @@ func orphanedToolOutputs(body []byte) []byte {
 		}
 		// a recording is told of in the text: a Chat upstream's user
 		// message takes no audio from magpie (chat.go's File)
-		text, images, _ := toolOutput(item.Output)
-		content := []map[string]any{}
-		if text != "" {
-			content = append(content, map[string]any{"type": "input_text", "text": text})
-		}
-		for _, image := range images {
-			content = append(content, map[string]any{"type": "input_image", "detail": responsesDetail(image.Detail), "image_url": dataURL(image)})
-		}
+		text, images, _, blocks := toolOutput(item.Output)
+		content := responseToolBlocks(text, images, blocks)
 		if len(content) == 0 {
 			content = append(content, map[string]any{"type": "input_text", "text": "Tool result received."})
 		}
@@ -1775,16 +1815,14 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 					continue
 				}
 				var output any = p.Text
-				if len(p.Images) > 0 {
-					// an output can be a list of text and images
-					var items []map[string]any
-					if strings.TrimSpace(p.Text) != "" {
-						items = append(items, map[string]any{"type": "input_text", "text": p.Text})
+				if len(p.toolOrder) > 1 || len(p.Images) > 0 {
+					text := p.Text
+					if len(p.toolOrder) == 0 && strings.TrimSpace(text) == "" {
+						text = ""
 					}
-					for _, im := range p.Images {
-						items = append(items, map[string]any{"type": "input_image", "detail": responsesDetail(im.Detail), "image_url": dataURL(im)})
+					if items := responseToolBlocks(text, p.Images, p.toolOrder); len(items) > 0 {
+						output = items
 					}
-					output = items
 				}
 				input = append(input, map[string]any{"type": "function_call_output", "call_id": p.CallID, "output": output})
 				for _, name := range p.Loads {
