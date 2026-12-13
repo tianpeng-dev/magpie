@@ -971,21 +971,9 @@ func (c *collector) flush() {
 
 func (c *collector) closeTool() {
 	if p := c.last(ToolCall); p != nil && p.Args == nil {
-		s := strings.TrimSpace(c.args.String())
-		switch {
-		case s == "":
-			s = "{}"
-		case jsonStrValid(s):
-			// whole arguments: kept as they lie, as parseArgs keeps them
-		default:
-			// the model stopped in the middle of the arguments (an output
-			// limit reached mid-call, #10032): kept, wrapped, so the reply
-			// still marshals and the client reads the arguments it got,
-			// where raw bytes left every renderer's marshal failing and
-			// handed over a 200 with no body
-			s = string(wrappedArgs(s))
-		}
-		p.Args = json.RawMessage(s)
+		// Match whole calls: keep objects, wrap truncated arguments and
+		// non-object JSON so a Messages tool_use always has an input object.
+		p.Args = parseArgs(c.args.String())
 		c.args.Reset()
 	}
 }
@@ -1125,19 +1113,6 @@ func argsOf(p Part) json.RawMessage {
 	return p.Args
 }
 
-// jsonStrValid is jsonCheck over a string's bytes, where they lie, with no
-// second copy.
-func jsonStrValid(s string) bool {
-	return jsonCheck(unsafe.Slice(unsafe.StringData(s), len(s)))
-}
-
-// wrappedArgs keeps arguments that are not whole JSON: the text itself is
-// kept, under input, so nothing is lost and the reply still marshals.
-func wrappedArgs(s string) json.RawMessage {
-	b, _ := json.Marshal(map[string]string{"input": s})
-	return b
-}
-
 // argsString is the same as a string, for the APIs that want one.
 func argsString(p Part) string { return string(argsOf(p)) }
 
@@ -1150,10 +1125,11 @@ func parseArgs(s string) json.RawMessage {
 	}
 	// checked where it lies: []byte(s) for json.Valid was a second copy
 	// of every call's arguments on every request a Chat client sent
-	if strings.HasPrefix(s, "{") && jsonStrValid(s) {
+	if strings.HasPrefix(s, "{") && jsonCheck(unsafe.Slice(unsafe.StringData(s), len(s))) {
 		return json.RawMessage(s)
 	}
-	return wrappedArgs(s)
+	b, _ := json.Marshal(map[string]string{"input": s})
+	return b
 }
 
 // text joins the text parts of a message.

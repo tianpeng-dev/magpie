@@ -66,3 +66,44 @@ func TestStreamedCutArgumentsWrappedNotRaw(t *testing.T) {
 		t.Errorf("input %s, want the cut arguments kept under input", res.Parts[0].Args)
 	}
 }
+
+// A syntactically valid JSON value may still be an invalid tool input.
+// A Messages client expects an object even for a streamed call collected
+// into one reply. Preserve the value under input just as parseArgs does.
+func TestCollectedToolInputIsAnObject(t *testing.T) {
+	for _, s := range []string{`[]`, `null`, `"text"`, `42`, `false`, `{"n":1}`, `{"n":`, ``} {
+		t.Run(s, func(t *testing.T) {
+			var c collector
+			c.add(Event{Kind: KToolStart, ID: "c", Name: "lookup"})
+			c.add(Event{Kind: KToolArgs, Text: s})
+			c.add(Event{Kind: KStop, Stop: "tool"})
+			raw := render(provider.Anthropic, c.finish(), &Request{Model: "m"})
+			var msg struct {
+				Content []struct {
+					Input json.RawMessage `json:"input"`
+				} `json:"content"`
+			}
+			if err := json.Unmarshal(raw, &msg); err != nil || len(msg.Content) != 1 {
+				t.Fatalf("invalid tool reply: %s", raw)
+			}
+			var in map[string]any
+			if err := json.Unmarshal(msg.Content[0].Input, &in); err != nil || in == nil {
+				t.Fatalf("tool input must be an object, got %s", msg.Content[0].Input)
+			}
+			switch s {
+			case "":
+				if len(in) != 0 {
+					t.Fatalf("empty arguments: %v", in)
+				}
+			case `{"n":1}`:
+				if in["n"] != float64(1) {
+					t.Fatalf("valid object changed: %v", in)
+				}
+			default:
+				if in["input"] != s {
+					t.Fatalf("lost arguments: %v", in)
+				}
+			}
+		})
+	}
+}
