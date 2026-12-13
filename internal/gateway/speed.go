@@ -82,14 +82,14 @@ func noteSpeed(c candidate, ttft int64, tokens int, w int64, now time.Time) {
 	speeds.m[id] = r
 }
 
-// noteTrySpeed is noteSpeed of a try that answered, its pace as
-// usage.DecodeOf counts it for the Requests and Usage pages.
-func noteTrySpeed(c candidate, t Try, out, reasoning int, now time.Time) {
+// noteTrySpeed leaves the wait for the caller's slots out of the shared
+// first-token time (#10038). DecodeOf still needs the original timeline.
+func noteTrySpeed(c candidate, t Try, keyWaitMs int64, out, reasoning int, now time.Time) {
 	tokens, w := 0, int64(0)
 	if !t.ReasoningHidden || t.FirstText > 0 || t.FirstReasoning > 0 {
 		tokens, w = usage.DecodeOf(out, reasoning, t.Millis, t.TTFT, t.FirstText, t.Flow, t.FirstReasoning)
 	}
-	noteSpeed(c, t.TTFT, tokens, w, now)
+	noteSpeed(c, t.TTFT-keyWaitMs, tokens, w, now)
 }
 
 // speedOf is c's speed lately: its average ms to the first token and

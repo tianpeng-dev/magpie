@@ -61,6 +61,80 @@ func streamed(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, "data: [DONE]\n\n")
 }
 
+// A caller waiting for its own slot sees the whole wait in the trace.
+// Another key choosing that provider by speed sees only the part after
+// the slot opened (#10038). Compare the same try's times, so the test
+// doesn't depend on how quickly the vendor or the test machine answers.
+func TestSpeedFirstExcludesGatewayKeyWait(t *testing.T) {
+	fresh(t)
+	forgetSpeeds()
+	t.Cleanup(forgetSpeeds)
+	serveOn(t, "fastv", "sk-fast", []string{"m"}, http.HandlerFunc(streamed))
+	serveOn(t, "spare", "sk-spare", []string{"m"}, http.HandlerFunc(streamed))
+	if err := provider.SaveGroup(provider.Group{
+		Name: "G", Members: []string{"fastv/m", "spare/m"}, Routing: provider.Fastest,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	keys, secrets := newCaller(t, "Limited", "Other")
+	keyCap(t, keys[0].ID, 1)
+	s := New()
+	h := s.Handler()
+	release, _, err := s.keyLanes.take(t.Context(), keyLane(keys[0].ID), 1, 0, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ask := func(secret, model string) *httptest.ResponseRecorder {
+		return keyCall(h, secret, "/v1/chat/completions", `{"model":"`+model+`","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- ask(secrets[0], "fastv/m") }()
+	within(t, "first key queued", func() bool { return s.KeyLanes()[keys[0].ID].Waiting == 1 })
+	time.Sleep(5 * time.Millisecond) // make the wait visible in whole milliseconds
+	release()
+	if w := <-done; w.Code != 200 {
+		t.Fatalf("queued request: %d %s", w.Code, w.Body.String())
+	}
+	first := s.trace.routes[len(s.trace.routes)-1]
+	if len(first.Tries) != 1 || first.Tries[0].Queued == 0 || first.Tries[0].TTFT <= first.Tries[0].Queued {
+		t.Fatalf("want a streamed try including the key wait: %+v", first.Tries)
+	}
+	tr := first.Tries[0]
+	if w := ask(secrets[1], "group/g"); w.Code != 200 {
+		t.Fatalf("other key: %d %s", w.Code, w.Body.String())
+	}
+	order := s.trace.routes[len(s.trace.routes)-1].Order
+	for _, seat := range order {
+		if seat.Provider == "fastv" {
+			if want := tr.TTFT - tr.Queued; seat.LateTTFT != float64(want) {
+				t.Fatalf("other key saw %v ms for fastv, want %d ms (TTFT %d, key wait %d)", seat.LateTTFT, want, tr.TTFT, tr.Queued)
+			}
+			return
+		}
+	}
+	t.Fatalf("fastv missing from Speed first order: %+v", order)
+}
+
+// The trace includes waits outside the caller's lane too. Only its own
+// in-try wait comes off the shared sample. The 4 s of output stay 4 s.
+func TestSpeedFirstKeepsProviderWaitAndPace(t *testing.T) {
+	forgetSpeeds()
+	t.Cleanup(forgetSpeeds)
+	c := candidate{p: provider.Provider{ID: "v"}, rest: "v", model: "m"}
+	now := time.Now()
+	tr := Try{Queued: 1100, TTFT: 1200, FirstText: 1200, Millis: 5200, Flow: 4000}
+	noteTrySpeed(c, tr, 900, 400, 0, now)
+	if ttft, tps := speedOf(c, now); ttft != 300 || tps != 100 {
+		t.Fatalf("speed = %v ms, %v tokens/s, want 300 ms and 100 tokens/s", ttft, tps)
+	}
+	// A wait that fills the entire first millisecond leaves no sample.
+	noteTrySpeed(c, Try{TTFT: 1, Queued: 1}, 1, 0, 0, now)
+	if ttft, _ := speedOf(c, now); ttft != 300 {
+		t.Fatalf("a try with no measurable time after the wait moved the average to %v", ttft)
+	}
+}
+
 // A group routed Speed first sends the same model to the provider that
 // answered it fastest lately, though it is listed second, and says so in
 // the trace; In order on the same speeds keeps the listed one. The speeds
