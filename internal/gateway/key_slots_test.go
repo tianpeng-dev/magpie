@@ -204,11 +204,29 @@ func TestKeyConcurrency(t *testing.T) {
 	}
 	within(t, "every key slot given back", func() bool { return len(s.KeyLanes()) == 0 })
 
+	// Only the caller that left the queue before the vendor was asked
+	// gets the queue cancellation marker (#10029).
+	within(t, "canceled wait in the trace", func() bool {
+		for _, rt := range s.Trace(context.Background(), 0, 0).Routes {
+			for _, tr := range rt.Tries {
+				if tr.Status == 499 {
+					return tr.CanceledInQueue && tr.Net == nil && tr.Fail == failCanceled
+				}
+			}
+		}
+		return false
+	})
+
 	// c's wait is its try's Queued
 	var queued int64
 	for _, rt := range s.Trace(context.Background(), 0, 0).Routes {
 		for _, tr := range rt.Tries {
-			queued = max(queued, tr.Queued)
+			if tr.Status == 200 && tr.CanceledInQueue {
+				t.Fatal("an answered try was marked canceled in the queue")
+			}
+			if tr.Status == 200 {
+				queued = max(queued, tr.Queued)
+			}
 		}
 	}
 	if queued < 40 {

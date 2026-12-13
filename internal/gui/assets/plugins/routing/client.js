@@ -1979,9 +1979,8 @@ function routingPage(part) {
   // where a try's time went (gateway.TryNet, Discord Magic_zero: the
   // gateway looked slow): magpie's own, the network's on the way out, and
   // the vendor's, from the try's start to its end, the parts that took
-  // none left out. Only a try whose request magpie sent itself has it: one
-  // that went out some other way (a plugin's own fetch), or a trace from
-  // before magpie measured it, says nothing more than the time it took.
+  // none left out. Only a request magpie sent itself has network
+  // timings. A slot wait can be shown even when it has none.
   const ms1 = (n) => n < 10 ? t("{n} ms", { n: (Math.round(n * 10) / 10).toString() }) : took(Math.round(n));
   function timeParts(tr) {
     const n = tr.net, out = [], add = (who, label, v) => { if (v >= 0.1) out.push({ who, label, v }); };
@@ -1989,8 +1988,11 @@ function routingPage(part) {
     add("magpie", "Masking", tr.masking || 0);
     // and the turn's classifiers, asked before it too (deciding)
     add("magpie", "Classifier", tr.deciding || 0);
-    if (!n) return out;
+    // A slot wait is known even when the caller left before any
+    // request went out. Masking and deciding preceded the try (#10029).
+    const start = out.length;
     add("magpie", "Waiting for a slot", tr.queued || 0);
+    if (!n) return out;
     add("magpie", "In magpie", n.own || 0);
     add("net", "Requests before it", n.before || 0);
     // what's left of the pool's wait once a dial is out is a rounding
@@ -2000,11 +2002,13 @@ function routingPage(part) {
     add("net", "TLS", n.tls || 0);
     add("net", "Sending", n.send || 0);
     add("vendor", "Vendor (first byte)", n.wait || 0);
-    const head = n.head || 0;
+    // Head already includes the queue. With no first byte (e.g. EOF),
+    // only the time left after the measured steps is still unaccounted for.
+    const head = n.head || out.slice(start).reduce((ms, part) => ms + part.v, 0);
     if (tr.ttft > 0) {
       add("vendor", "First token", tr.ttft - head);
       add("vendor", "Streaming", (tr.ms || 0) - tr.ttft);
-    } else add("vendor", "Reading the reply", (tr.ms || 0) - head);
+    } else add("vendor", n.head ? "Reading the reply" : "Waiting for the first byte", (tr.ms || 0) - head);
     return out;
   }
   // deciding: the ms a request waited on its group's classifier, and on
@@ -2152,8 +2156,15 @@ function routingPage(part) {
     if (tr.credits)
       return t("{who} answered {status}: its allowance had just run out, but the account holds credits, which the vendor spends once the allowance is used up, so it is asked again at once, before any of the reply reaches {agent}.",
         { who: name, status: tr.status, agent });
-    if (tr.fail === "canceled")
+    if (tr.fail === "canceled") {
+      if (tr.canceledInQueue)
+        return t("{agent} canceled the request while waiting for a slot. Nothing was sent to the provider on this try.", { agent });
+      // Older traces have no marker. A missing network timing alone
+      // doesn't say whether the provider was asked.
+      if (tr.queued > 0 && !tr.net && !tr.ttft)
+        return t("{agent} canceled the request. Time in queue: {wait}.", { agent, wait: ms1(tr.queued) });
       return t("{agent} canceled the request while {who} was answering: nobody failed, so nobody rests and nobody else is asked.", { who: name, agent });
+    }
     if (tr.fail === "auth")
       return next
         ? t("{who} could not authenticate. Sign in again in magpie; this login is not retried. The request went to {next}.", { who: name, next: nw ? who(nw) : t("the next") })

@@ -694,6 +694,9 @@ type Try struct {
 	// Queued: ms it waited for one of its key's or account's slots, the
 	// provider's MaxConcurrency out already (concurrency.go)
 	Queued int64 `json:"queued,omitempty"`
+	// CanceledInQueue: the caller left during a slot or RPM wait,
+	// before this try asked the provider (#10029).
+	CanceledInQueue bool `json:"canceledInQueue,omitempty"`
 	// Net: where its time went up to its reply's first byte (TryNet)
 	Net *TryNet `json:"net,omitempty"`
 	// Reset: its week used up and nobody else left, one of the account's

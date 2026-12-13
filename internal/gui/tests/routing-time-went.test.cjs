@@ -30,6 +30,17 @@ const routes = [
   { id: 100, seq: 100, time: at(1), agent: "codex", model: "kiro/claude-sonnet-4.5", provider: "kiro", order: [plug],
     tries: [{ id: plug.id, model: "claude-sonnet-4.5", start: at(1), done: true, status: 200, ms: 3000, ttft: 1200, sentBy: "plugin" }],
     done: true, status: 200, ms: 3000, ttft: 1200, tokens: 900, served: "claude-sonnet-4.5" },
+  // #10029: no first byte arrived, or the caller left while queued.
+  ...[
+    { status: 502, fail: "other", ms: 855, queued: 758, net: { asks: 1, own: 2, send: 1, connect: 4 }, error: "EOF" },
+    { status: 499, fail: "canceled", ms: 457, queued: 454, canceledInQueue: true },
+    { status: 499, fail: "canceled", ms: 454, queued: 454 },
+    { status: 499, fail: "canceled", ms: 800, queued: 454, net: { asks: 1, head: 600, wait: 146 } },
+  ].map((tr, i) => ({
+    id: 99 - i, seq: 99 - i, time: at(i + 2), agent: "codex", model: "deepseek/deepseek-chat", provider: "deepseek", order: [key],
+    tries: [{ id: key.id, model: key.model, start: at(i + 2), done: true, ...tr }],
+    done: true, status: tr.status, ms: tr.ms, canceled: tr.status === 499,
+  })),
 ];
 
 function serve(lang) {
@@ -145,6 +156,37 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.locator(".rt-req").nth(0).click();
       await page.locator(".rt-steps li.time .rt-time").waitFor();
       assert.equal(await page.locator(".rt-steps li.aside", { hasText: want[lang].plugin }).count(), 0);
+      // A failed try with no headers has 90 ms left after the slot,
+      // local work, connection and send. It never read a reply.
+      const show = async (i) => {
+        const row = page.locator(".rt-req").nth(i);
+        await row.click();
+        await row.and(page.locator('[aria-pressed="true"]')).waitFor();
+        const story = page.locator(".rt-steps");
+        await story.locator("li.bad").first().waitFor();
+        return {
+          why: await story.locator("li.bad").first().innerText(),
+          labels: await story.locator(".rt-time-parts .k").allTextContents(),
+          values: await story.locator(".rt-time-parts .v").allTextContents(),
+        };
+      };
+      const eof = await show(2);
+      assert.deepEqual(eof.values.map(parseFloat), [758, 2, 4, 1, 90]);
+      assert.equal(eof.labels[0], want[lang].slot);
+      const queued = await show(3), old = await show(4), answered = await show(5);
+      for (const canceled of [queued, old]) {
+        assert.deepEqual(canceled.labels, [want[lang].slot]);
+        assert.deepEqual(canceled.values.map(parseFloat), [454]);
+        assert(!canceled.why.includes("DeepSeek"), canceled.why);
+      }
+      assert(answered.why.includes("DeepSeek"), answered.why);
+      assert.deepEqual(answered.values.map(parseFloat), [454, 146, 200]);
+      if (lang === "en") {
+        assert.equal(eof.labels.at(-1), "Waiting for the first byte");
+        assert.match(queued.why, /canceled the request while waiting for a slot/);
+        assert.match(old.why, /Time in queue/);
+        assert.match(answered.why, /was answering/);
+      }
       assert.deepEqual(errors, []);
     });
   }
