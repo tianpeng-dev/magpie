@@ -193,3 +193,69 @@ func TestResponsesWholeBodyRefusalKeepsItsWords(t *testing.T) {
 		t.Fatalf("stop_reason = %q, want refusal", got.StopReason)
 	}
 }
+
+// A refusal can be reported at several levels. Each part reaches the
+// client once even when only the final snapshot carries its words.
+func TestResponsesRefusalByPart(t *testing.T) {
+	const first = `{"type":"response.refusal.delta","output_index":0,"item_id":"m","content_index":0,"delta":"A"}`
+	const done = `{"type":"response.refusal.done","output_index":0,"item_id":"m","content_index":0,"refusal":"A"}`
+	const next = `{"type":"response.refusal.done","output_index":0,"item_id":"m","content_index":1,"refusal":"B"}`
+	const part = `{"type":"response.content_part.done","output_index":0,"item_id":"m","content_index":1,"part":{"type":"refusal","refusal":"B"}}`
+	const item = `{"type":"message","role":"assistant","id":"m","content":[{"type":"refusal","refusal":"A"},{"type":"refusal","refusal":"B"}]}`
+	const itemDone = `{"type":"response.output_item.done","output_index":0,"item":` + item + `}`
+	const end = `{"type":"response.completed","response":{"status":"completed","output":[]}}`
+	const final = `{"type":"response.completed","response":{"status":"completed","output":[` + item + `]}}`
+	for name, lines := range map[string][]string{
+		"separate items":  {first, `{"type":"response.refusal.done","output_index":1,"item_id":"other","content_index":0,"refusal":"B"}`, end},
+		"partial delta":   {first, `{"type":"response.refusal.done","output_index":0,"item_id":"m","content_index":0,"refusal":"AB"}`, end},
+		"two done":        {done, next, end},
+		"delta then done": {first, done, next, end},
+		"part only":       {first, part, end},
+		"item only":       {itemDone, end},
+		"final only":      {final},
+		"every level":     {first, done, next, part, itemDone, final},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := translateWhole(t, provider.Responses, provider.Anthropic, lines...)
+			var got struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				Stop string `json:"stop_reason"`
+			}
+			b, _ := json.Marshal(out)
+			if err := json.Unmarshal(b, &got); err != nil {
+				t.Fatal(err)
+			}
+			var text string
+			for _, p := range got.Content {
+				text += p.Text
+			}
+			if text != "AB" || got.Stop != "refusal" {
+				t.Fatalf("got %q (%s), want AB (refusal)", text, got.Stop)
+			}
+		})
+	}
+}
+
+// A refusal snapshot can fill in words without overriding an explicit
+// upstream output limit. Streamed clients should receive the words once.
+func TestResponsesRefusalKeepsLimit(t *testing.T) {
+	events := translateStream(t, provider.Responses, provider.Anthropic,
+		`{"type":"response.created","response":{"id":"r","model":"m"}}`,
+		`{"type":"response.refusal.delta","output_index":0,"content_index":0,"delta":"Can"}`,
+		`{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","content":[{"type":"refusal","refusal":"Cannot"}]}]}}`)
+	var text, stop string
+	for _, ev := range events {
+		d, _ := ev["delta"].(map[string]any)
+		if s, ok := d["text"].(string); ok {
+			text += s
+		}
+		if s, ok := d["stop_reason"].(string); ok {
+			stop = s
+		}
+	}
+	if text != "Cannot" || stop != "max_tokens" {
+		t.Fatalf("got %q (%s), want Cannot (max_tokens)", text, stop)
+	}
+}
