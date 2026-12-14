@@ -493,9 +493,14 @@ func (t codexSocket) socket(req *http.Request, msg []byte, key string, shape *co
 		case !shun:
 			// tried again next turn
 		case hs == nil && relay:
-			// a relay that never answers the handshake costs a turn
-			// codexSocketDial each time it is asked
-			shunCodexSocket(u.Host, err.Error(), codexRelayShun)
+			// A dropped connection can be transient (#7156). Retry
+			// like a 5xx. Keep the long rest for a silent relay that
+			// can cost the full dial timeout on every attempt.
+			d := codexRelayShun
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				d = codexSocketShun
+			}
+			shunCodexSocket(u.Host, err.Error(), d)
 		case hs == nil:
 			shunCodexSocket(u.Host, err.Error(), codexSocketShun)
 		case relay && (hs.StatusCode == http.StatusTooManyRequests || hs.StatusCode >= 500):
