@@ -1229,6 +1229,9 @@ type Rest struct {
 	// asked, it answers from its own hold at once, or from what it serves
 	// now
 	there bool
+	// A Codex account refused the model its list lacks. A new list
+	// can lift this rest early (codexListedAgain).
+	codexUnlisted bool
 	// out, outHeader: a ChatGPT account's refusal as the backend gave it
 	// (codexOutRefusal) and its x-codex-* windows, for a turn held on it
 	// (timedHeld) to be told as Codex is told on its own sign-in
@@ -2359,6 +2362,12 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		}
 		routed.Unlock()
 		d, r.By, r.Failures = min(fallbackCooldown<<min(n-1, 10), c.p.RestCapOr(longestRetry)), "backoff", n
+		if unserved && c.codexUnlisted(status, body) {
+			// Start at the usual ten-minute ceiling, respecting a lower
+			// user cap and any longer backoff already earned.
+			d = max(d, min(longestRetry, c.p.RestCapOr(longestRetry)))
+			r.codexUnlisted = true
+		}
 		// a subscription that failed with a window full is out of it,
 		// whatever it said; a key isn't: a relay out of accounts for
 		// everyone (sub2api's 503) says nothing of the key's own windows.

@@ -1778,6 +1778,9 @@ func restingOf(c candidate) (Rest, bool) {
 	r, ok := restOf(c.restKey())
 	if !ok && c.restID() != c.restKey() {
 		r, ok = restOf(c.restID())
+		if ok && r.codexUnlisted {
+			return c.codexListedAgain(r)
+		}
 	}
 	if ok && r.agent == "" && r.user != "" {
 		keyAllowance(c.p)
