@@ -225,6 +225,9 @@ func TestKeyConcurrency(t *testing.T) {
 				t.Fatal("an answered try was marked canceled in the queue")
 			}
 			if tr.Status == 200 {
+				if tr.Queued > 0 && (tr.Queue == nil || tr.Queue.Key != tr.Queued) {
+					t.Fatalf("gateway key waited %dms, split %+v", tr.Queued, tr.Queue)
+				}
 				queued = max(queued, tr.Queued)
 			}
 		}

@@ -4846,6 +4846,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 	}()
 	nearBehind := map[string]bool{} // accounts near their cap moved behind the rest once
+	var nearIssuer time.Duration    // portion of nearInKey spent waiting for the issuer
 	var nearInKey time.Duration     // the key's slot waited for before an account's turn near its cap
 	// onWay takes back a turn counted out on its account from its
 	// near-cap check (lanes.plan) once its lane counts it, or it leaves
@@ -5093,7 +5094,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// slot is taken first, as the near path below takes it, so a
 			// turn counted out never waits for a key slot a turn near the
 			// cap holds while it waits for the count to drop
-			waited, err := keySlot(r.Context())
+			waited, err := keySlotWait(r.Context(), &nearIssuer)
 			nearInKey += waited
 			if err != nil {
 				call.Status, call.Error = canceled(r.Context())
@@ -5136,7 +5137,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				// the account's turn it gave back, then waited for the key's,
 				// left each waiting for the other's till the agents hung up
 				// (ox0pine on X: a key held to one provider stuck in routing)
-				waited, err := keySlot(r.Context())
+				waited, err := keySlotWait(r.Context(), &nearIssuer)
 				nearInKey += waited
 				if err != nil {
 					call.Status, call.Error = canceled(r.Context())
@@ -5712,6 +5713,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		autoPicked := func() []provider.AutoPick { return nil }
 		entryOf := func() (string, string) { return "", "" }
 		var canceledInQueue bool
+		var waits *QueueWaits
 		if said, ok := verifyHeld(c); ok && last {
 			// the account must be verified first (#152): the agent's
 			// reconnects are told so again, not sent on to a vendor that
@@ -5866,7 +5868,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			var mate candidate
 			// the slot of its gateway key's first, once for the request
 			// (key_slots.go): its agent gone meanwhile, nothing is sent
-			inKey, err := keySlot(ctx)
+			inIssuer := nearIssuer
+			nearIssuer = 0
+			inKey, err := keySlotWait(ctx, &inIssuer)
 			inKey, nearInKey = inKey+nearInKey, 0
 			if err == nil && handed.release != nil {
 				// it left a full lane's queue for this one, whose slot it
@@ -5927,7 +5931,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				if firstBegan.Equal(began) {
 					// the first try's wait is the next one's queue, not a
 					// failed try's time
-					firstBegan, handed.waited = time.Time{}, inKey+inLane
+					// Keep the key wait separate from the lane it left.
+					nearInKey, nearIssuer = inKey, inIssuer
+					firstBegan, handed.waited = time.Time{}, inLane
 				}
 				gaveWay[c.who()] = true
 				cands = movedAhead(cands, i, mate)
@@ -5947,6 +5953,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			}
 			queuedAlive()
 			queued = (inKey + inLane + inMinute).Milliseconds()
+			waits = queueWaits(inKey, inIssuer, inLane, inMinute)
 			// A missing network trace can't tell a canceled wait from
 			// a canceled dial. Record the outcome of the wait itself.
 			canceledInQueue = err != nil && errors.Is(err, ctx.Err())
@@ -5956,7 +5963,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			}
 			if err == nil {
 				if queued > 0 {
-					s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1].Queued = queued })
+					s.trace.update(tr, func(t *Route) {
+						tt := &t.Tries[len(t.Tries)-1]
+						tt.Queued, tt.Queue = queued, waits
+					})
 				}
 				func() {
 					// the slot is the vendor's until the reply is read to
@@ -5983,6 +5993,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			s.trace.update(tr, func(t *Route) {
 				tt := &t.Tries[len(t.Tries)-1]
 				tt.Done, tt.Status, tt.Error, tt.Queued, tt.Millis = true, call.Status, call.Error, queued, time.Since(began).Milliseconds()
+				tt.Queue = waits
 			})
 			if !last {
 				// a reserve of its provider is not asked in its place: a
@@ -6115,7 +6126,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		ended = time.Now()
 		try := Try{ID: c.rest, Model: c.model, Effort: wentAt, Picked: picked, Fixed: fixed, RuleEffort: ruled, MappedFrom: mappedFrom, Fast: fast, Start: began, Done: true, Status: call.Status, Millis: ended.Sub(began).Milliseconds(), Error: call.Error, Queued: queued,
 			Served: call.Usage.Served, Upstream: call.Usage.Upstream, Counted: call.Usage.Counted, Pin: c.p.ClinePassAsked(c.model), Tier: wentTier, TierServed: call.Usage.Tier, Auto: autoPicked(),
-			Net: nt.timing(began, queued), SentBy: sentBy(c.p)}
+			Net: nt.timing(began, queued), SentBy: sentBy(c.p), Queue: waits}
 		if resetFirst != nil {
 			// the reset spent for it before it was asked
 			try.Reset, resetFirst = resetFirst, nil

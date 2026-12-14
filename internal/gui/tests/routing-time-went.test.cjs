@@ -36,6 +36,11 @@ const routes = [
     { status: 499, fail: "canceled", ms: 457, queued: 454, canceledInQueue: true },
     { status: 499, fail: "canceled", ms: 454, queued: 454 },
     { status: 499, fail: "canceled", ms: 800, queued: 454, net: { asks: 1, head: 600, wait: 146 } },
+    // #10040: two local waits, a provider lane and an RPM wait.
+    { status: 499, fail: "canceled", ms: 457, queued: 454, canceledInQueue: true,
+      queue: { key: 100, issuer: 200, provider: 104, rpm: 50 } },
+    // A partial trace must not invent a source for the missing 354 ms.
+    { status: 499, fail: "canceled", ms: 457, queued: 454, queue: { key: 100 } },
   ].map((tr, i) => ({
     id: 99 - i, seq: 99 - i, time: at(i + 2), agent: "codex", model: "deepseek/deepseek-chat", provider: "deepseek", order: [key],
     tries: [{ id: key.id, model: key.model, start: at(i + 2), done: true, ...tr }],
@@ -179,6 +184,16 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(canceled.values.map(parseFloat), [454]);
         assert(!canceled.why.includes("DeepSeek"), canceled.why);
       }
+      const split = await show(6);
+      if (process.env.ARTIFACT_DIR) await page.locator(".rt-steps").screenshot({ path: path.join(process.env.ARTIFACT_DIR, `${engine}-${lang}-queue.png`) });
+      const partial = await show(7);
+      assert.deepEqual(split.values.map(parseFloat), [100, 200, 104, 50]);
+      assert.equal(new Set(split.labels).size, 4);
+      assert(!split.labels.includes(want[lang].slot));
+      if (lang === "en") assert.deepEqual(split.labels, ["Gateway key slot", "Parent key slot", "Provider slot", "Waiting for the RPM limit"]);
+      if (lang === "zh") assert.deepEqual(split.labels, ["网关密钥并发等待", "父密钥并发等待", "供应商并发等待", "每分钟请求限额等待"]);
+      assert.deepEqual(partial.labels, [want[lang].slot]);
+      assert.deepEqual(partial.values.map(parseFloat), [454]);
       assert(answered.why.includes("DeepSeek"), answered.why);
       assert.deepEqual(answered.values.map(parseFloat), [454, 146, 200]);
       if (lang === "en") {

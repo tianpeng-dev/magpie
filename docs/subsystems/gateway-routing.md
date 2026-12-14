@@ -761,6 +761,14 @@ rule. This changes the trace, not the candidates' routing order.
 
 ## Constraints and failure behavior
 
+- [Each try](../../internal/gateway/trace.go) with at least one millisecond
+  of queue time can include `queue` beside the unchanged `queued` total
+  (#10040). The millisecond fields are `key` (the calling gateway key),
+  `issuer` (its parent), `provider` (a provider or account concurrency
+  slot) and `rpm` (the provider's per-minute limit). Zero fields are omitted.
+  [Routing](../../internal/gui/assets/plugins/routing/client.js) shows the
+  parts in place of the total only when they add up. A first try handed
+  to a free account keeps the original split. No identifiers are added.
 - When a caller cancels while waiting for a key, account or RPM slot,
   [the gateway](../../internal/gateway/gateway.go) records
   `Try.CanceledInQueue` alongside the existing 499 and queue time (#10029).

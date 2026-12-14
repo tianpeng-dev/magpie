@@ -691,9 +691,10 @@ type Try struct {
 	// kept for the one told in place of a later try's (Earlier), so the
 	// row's kind is that failure's and not the later try's
 	errType string
-	// Queued: ms it waited for one of its key's or account's slots, the
-	// provider's MaxConcurrency out already (concurrency.go)
-	Queued int64 `json:"queued,omitempty"`
+	// Queued includes gateway key, issuer, provider and RPM waits.
+	// Older traces have the total alone (#10040).
+	Queued int64       `json:"queued,omitempty"`
+	Queue  *QueueWaits `json:"queue,omitempty"`
 	// CanceledInQueue: the caller left during a slot or RPM wait,
 	// before this try asked the provider (#10029).
 	CanceledInQueue bool `json:"canceledInQueue,omitempty"`

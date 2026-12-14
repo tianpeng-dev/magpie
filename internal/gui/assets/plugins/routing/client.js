@@ -1991,7 +1991,15 @@ function routingPage(part) {
     // A slot wait is known even when the caller left before any
     // request went out. Masking and deciding preceded the try (#10029).
     const start = out.length;
-    add("magpie", "Waiting for a slot", tr.queued || 0);
+    // Old and incomplete traces have only a reliable total (#10040).
+    const q = tr.queue, waits = q && [q.key ?? 0, q.issuer ?? 0, q.provider ?? 0, q.rpm ?? 0];
+    if (waits && waits.every((ms) => Number.isSafeInteger(ms) && ms >= 0)
+        && waits.reduce((a, b) => a + b, 0) === tr.queued) {
+      add("magpie", "Gateway key slot", waits[0]);
+      add("magpie", "Parent key slot", waits[1]);
+      add("magpie", "Provider slot", waits[2]);
+      add("magpie", "Waiting for the RPM limit", waits[3]);
+    } else add("magpie", "Waiting for a slot", tr.queued || 0);
     if (!n) return out;
     add("magpie", "In magpie", n.own || 0);
     add("net", "Requests before it", n.before || 0);

@@ -129,7 +129,7 @@ func (s *Server) keySlots(mux *routeMux, next http.Handler) http.Handler {
 		h := &keyHold{s: s, who: who, turn: make(chan struct{}, 1)}
 		defer h.release()
 		if kind == keySlotEager || keyNoQueue(who) {
-			if _, err := h.take(r.Context()); err != nil {
+			if _, err := h.take(r.Context(), nil); err != nil {
 				var full *keyQueueNone
 				if errors.As(err, &full) {
 					msg := full.Error()
@@ -167,7 +167,8 @@ type keyHold struct {
 // done, it returns at once. waited is how long it stood in the queues; err
 // is ctx's when it ended first, with nothing taken, and a later take
 // waits again.
-func (h *keyHold) take(ctx context.Context) (waited time.Duration, err error) {
+// If issuer is supplied, accumulate just the parent's share there.
+func (h *keyHold) take(ctx context.Context, issuer *time.Duration) (waited time.Duration, err error) {
 	select {
 	case h.turn <- struct{}{}:
 	case <-ctx.Done():
@@ -191,6 +192,9 @@ func (h *keyHold) take(ctx context.Context) (waited time.Duration, err error) {
 		}
 		rel, w, err := h.s.keyLanes.take(ctx, keyLane(k.KeyID), k.MaxConcurrency, queue, 0, nil)
 		waited += w
+		if issuer != nil && k != &h.who {
+			*issuer += w
+		}
 		if errors.Is(err, errQueueFull) {
 			err = &keyQueueNone{key: *k, issuer: k != &h.who}
 		}
@@ -261,11 +265,15 @@ func keyLane(id string) string { return "key:" + id }
 // its route holds it (keySlots) and it isn't taken yet; 0 and nil when
 // there is none to wait for.
 func keySlot(ctx context.Context) (time.Duration, error) {
+	return keySlotWait(ctx, nil)
+}
+
+func keySlotWait(ctx context.Context, issuer *time.Duration) (time.Duration, error) {
 	h, _ := ctx.Value(keyHoldKey{}).(*keyHold)
 	if h == nil {
 		return 0, nil
 	}
-	return h.take(ctx)
+	return h.take(ctx, issuer)
 }
 
 // KeyLanes is how each gateway key with a MaxConcurrency stands, by its
