@@ -148,7 +148,8 @@ func TestTraceNamesMovedAccount(t *testing.T) {
 
 // A failed tool result reaches the plugins of Devin and Qoder as their
 // built-ins sent it, "Error: " first, and Cursor's as is_error, which its
-// plugin reads; no other chat upstream is told either.
+// plugin reads. A result without a client Messages block stays as it
+// was for other Chat upstreams (TestMessagesToolFailureTranslated).
 func TestPluginToolFailureSaid(t *testing.T) {
 	failed := &Request{Messages: []Message{
 		{Role: "user", Parts: []Part{{Kind: Text, Text: "go"}}},

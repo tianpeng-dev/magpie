@@ -1253,6 +1253,19 @@ func stringOrText(raw json.RawMessage) string {
 	return ""
 }
 
+// toolFailureText carries a Messages tool_result's is_error across a
+// translation to an API with no such field (#10034). Call it only for
+// a failed client block. Leave the tool's own explanation intact.
+func toolFailureText(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return "Error: tool failed"
+	}
+	if strings.HasPrefix(text, "Error: ") {
+		return text
+	}
+	return "Error: " + text
+}
+
 // toolOutput reads a tool's result: its text, as stringOrText reads it,
 // the images in it and the recordings. Anthropic's tool_result holds image
 // blocks, a Responses function_call_output input_image parts and a Chat

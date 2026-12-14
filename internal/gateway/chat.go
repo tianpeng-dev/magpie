@@ -908,6 +908,8 @@ func buildChat(r *Request, model, host string, rejectTemp bool) []byte {
 				}
 				if p.IsError && failedAsText[host] {
 					out = "Error: " + out
+				} else if p.IsError && p.block && host != "cursor" {
+					out = toolFailureText(out)
 				}
 				tool := map[string]any{"role": "tool", "tool_call_id": provider.BoundCallID(p.CallID), "content": out}
 				if p.IsError && host == "cursor" {

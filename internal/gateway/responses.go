@@ -1799,6 +1799,20 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 					}
 					output = items
 				}
+				if p.IsError && p.block {
+					switch v := output.(type) {
+					case string:
+						output = toolFailureText(v)
+					case []map[string]any:
+						// Keep every image and the order of the blocks.
+						if len(v) > 0 && v[0]["type"] == "input_text" {
+							text, _ := v[0]["text"].(string)
+							v[0]["text"] = toolFailureText(text)
+						} else {
+							output = append([]map[string]any{{"type": "input_text", "text": toolFailureText("")}}, v...)
+						}
+					}
+				}
 				input = append(input, map[string]any{"type": "function_call_output", "call_id": p.CallID, "output": output})
 				for _, name := range p.Loads {
 					if t, ok := deferred[name]; ok && !placed[name] {
