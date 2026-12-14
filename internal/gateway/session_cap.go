@@ -291,7 +291,7 @@ func (s *Server) keySessions(mux *routeMux, next http.Handler) http.Handler {
 			// go on here
 			w.Header().Set("X-Should-Retry", "false")
 			writeError(w, protoOfPath(r.URL.Path), http.StatusTooManyRequests, msg)
-			appendUsage(r, usage.Record{Time: now, Agent: c.agent, Via: c.via, Status: http.StatusTooManyRequests, Rejected: true,
+			s.recordKeyRejection(r, usage.Record{Time: now, Agent: c.agent, Via: c.via, Status: http.StatusTooManyRequests, Rejected: true,
 				Error: msg, ErrType: "gateway_key_sessions", Endpoint: r.URL.Path, Session: sessionOf(r.Header), NativeSession: nativeSessionOf(r.Header)})
 			return
 		}

@@ -123,7 +123,8 @@ func TestKeySessionsHoldConversations(t *testing.T) {
 	if _, err := access.Update("sessions-key", access.Change{Key: keys[0].ID, MaxSessions: 2}); err != nil {
 		t.Fatal(err)
 	}
-	h := lanGuard(New().Handler())
+	s := New()
+	h := lanGuard(s.Handler())
 	ok := func(what string, w *httptest.ResponseRecorder) {
 		t.Helper()
 		if w.Code != http.StatusOK {
@@ -140,6 +141,7 @@ func TestKeySessionsHoldConversations(t *testing.T) {
 	if w.Header().Get("X-Should-Retry") != "false" || w.Header().Get("Retry-After") != "" {
 		t.Fatalf("refusal headers %v: not to be retried, no Retry-After for a remote magpie to rest on", w.Header())
 	}
+	checkKeyRejectionRoute(t, s, lastUsage(t))
 	asked := len(v.asked)
 	ok("s1 goes on", sessionReq(h, secrets[0], "s1", "more"))
 	ok("the unnamed one's next turn", sessionReq(h, secrets[0], "", "the opening"))

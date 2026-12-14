@@ -474,6 +474,7 @@ func TestKeyNoQueue(t *testing.T) {
 			t.Fatalf("%s's body = %s, want its API's error naming Team and that it queues none", x.tag, r.body)
 		}
 	}
+	checkKeyRejectionRoute(t, s, lastUsage(t))
 	if l := lane(); l.Waiting != 0 || l.Busy != 1 {
 		t.Fatalf("key lane = %+v, want a out and none waiting", l)
 	}

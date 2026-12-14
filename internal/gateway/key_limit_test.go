@@ -68,7 +68,8 @@ func TestKeyLimitRefusesBeforeUpstream(t *testing.T) {
 	calls := limitedUpstream(t, 0)
 	keys, secrets := newCaller(t, "Capped", "Other")
 	setLimit(t, keys[0].ID, &access.Limit{Period: "day", Tokens: 700})
-	h := New().Handler()
+	s := New()
+	h := s.Handler()
 	call := func(secret, path, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", path, strings.NewReader(body))
 		if secret != "" {
@@ -111,6 +112,7 @@ func TestKeyLimitRefusesBeforeUpstream(t *testing.T) {
 	if !rec.Rejected || rec.CallerKeyID != keys[0].ID || rec.ErrType != "gateway_key_limit" || rec.Status != 429 {
 		t.Fatalf("refusal recorded as %+v", rec)
 	}
+	checkKeyRejectionRoute(t, s, rec)
 	// said in Anthropic's shape on its API
 	w = call(secrets[0], "/v1/messages", `{"model":"plan/m1","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`)
 	var a struct {
@@ -780,4 +782,26 @@ func TestGeminiPathModel(t *testing.T) {
 			t.Errorf("geminiPathModel(%q) = %q, want %q", path, got, want)
 		}
 	}
+}
+
+// Every key gate that turns a request away before routing links its
+// usage row to a finished route without an upstream attempt.
+func checkKeyRejectionRoute(t *testing.T, s *Server, rec usage.Record) {
+	t.Helper()
+	if !rec.Rejected || rec.Status != 429 || rec.RouteID == 0 {
+		t.Fatalf("%s: rejected=%v status=%d route=%d, want a 429 linked to Routing", rec.ErrType, rec.Rejected, rec.Status, rec.RouteID)
+	}
+	s.trace.mu.Lock()
+	defer s.trace.mu.Unlock()
+	for _, rt := range s.trace.routes {
+		if rt.ID == rec.RouteID {
+			if !rt.Done || rt.Status != rec.Status || rt.Error == "" || rt.Error != rec.Error ||
+				rt.Provider != "magpie" || len(rt.Tries) != 0 || rt.CallerKey != rec.CallerKeyID ||
+				rt.Session != rec.Session || rt.Model != rec.Requested {
+				t.Fatalf("%s: wrong route for the rejection: %+v", rec.ErrType, rt)
+			}
+			return
+		}
+	}
+	t.Fatalf("%s: missing route %d", rec.ErrType, rec.RouteID)
 }

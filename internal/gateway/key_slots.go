@@ -136,7 +136,7 @@ func (s *Server) keySlots(mux *routeMux, next http.Handler) http.Handler {
 					w.Header().Set("Retry-After", "1")
 					writeError(w, protoOfPath(r.URL.Path), http.StatusTooManyRequests, msg)
 					c := callerOf(r)
-					appendUsage(r, usage.Record{Time: time.Now(), Agent: c.agent, Via: c.via, Status: http.StatusTooManyRequests, Rejected: true,
+					s.recordKeyRejection(r, usage.Record{Time: time.Now(), Agent: c.agent, Via: c.via, Status: http.StatusTooManyRequests, Rejected: true,
 						Error: msg, ErrType: "gateway_key_concurrency", Endpoint: r.URL.Path, Session: sessionOf(r.Header), NativeSession: nativeSessionOf(r.Header)})
 				}
 				return // or its agent went away while it waited: nothing was sent

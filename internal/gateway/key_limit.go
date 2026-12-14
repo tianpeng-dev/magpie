@@ -41,7 +41,7 @@ const remoteKeyLimitHeader = "X-Magpie-Limit-Reset"
 // (access.Identity.Spent), for every route to leave their models out of
 // its candidates: a routing group's request goes on to the others, and
 // counting tokens on a spent one is refused as serving it would be.
-func keyLimited(next http.Handler) http.Handler {
+func (s *Server) keyLimited(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		who := access.Caller(r.Context())
 		limits := who.Limits()
@@ -109,7 +109,7 @@ func keyLimited(next http.Handler) http.Handler {
 			w.Header().Set("X-Should-Retry", "false")
 			writeError(w, protoOfPath(r.URL.Path), status, err.Error())
 			c := callerOf(r)
-			appendUsage(r, usage.Record{Time: now, Agent: c.agent, Via: c.via, Requested: model, Status: status, Rejected: true,
+			s.recordKeyRejection(r, usage.Record{Time: now, Agent: c.agent, Via: c.via, Requested: model, Status: status, Rejected: true,
 				Error: err.Error(), ErrType: errType, Endpoint: r.URL.Path, Session: sessionOf(r.Header), NativeSession: nativeSessionOf(r.Header)})
 			return
 		}

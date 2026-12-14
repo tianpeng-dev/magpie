@@ -3,6 +3,8 @@ package gateway
 import (
 	"net/http"
 	"time"
+
+	"github.com/yetone/magpie/internal/usage"
 )
 
 // turnedAwayRoute puts on the Routing page a request serve answered
@@ -33,4 +35,18 @@ func (s *Server) turnedAwayRoute(r *http.Request, call *Call, start time.Time) {
 		t.Done, t.Status, t.Error, t.Millis, t.CapHeld = true, call.Status, call.Error, ms, call.CapHeld
 	})
 	call.Route = rt.ID
+}
+
+// recordKeyRejection links Usage to Routing when a gateway key's
+// budget, concurrency or session gate answers before serve. Keep the
+// model if the gate already knows it, without reading a body for it.
+func (s *Server) recordKeyRejection(r *http.Request, rec usage.Record) {
+	start := time.Now()
+	if f := inflightOf(r.Context()); f != nil {
+		start = f.start
+	}
+	call := Call{Agent: rec.Agent, Model: rec.Requested, Status: rec.Status, Error: rec.Error}
+	s.turnedAwayRoute(r, &call, start)
+	rec.RouteID = call.Route
+	appendUsage(r, rec)
 }
