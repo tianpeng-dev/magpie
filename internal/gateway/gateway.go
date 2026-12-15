@@ -4791,7 +4791,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// of it, magpie's own, the tries that failed first and the wait for a
 	// slot (usage.Record.Own, Retried, Queued: #1532)
 	var ownMs, retriedMs, queuedMs int64
-	var firstBegan time.Time // when the first try began
+	var firstBegan time.Time      // when the first try began
+	var beforeFirst time.Duration // slot waits already over when it began
 	streams := streamOf(body)
 	kept.streams = streams
 	kept.codex = fromCodex(r.Header) || codexForHost(r.Header)
@@ -5930,6 +5931,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			// the slot of its gateway key's first, once for the request
 			// (key_slots.go): its agent gone meanwhile, nothing is sent
 			inKey, err := keySlot(ctx)
+			if firstBegan.Equal(began) {
+				// A watched account takes the key before its try. A move
+				// to a free lane also leaves the old wait before this try.
+				beforeFirst = nearInKey
+				if handed.release != nil {
+					beforeFirst += handed.waited
+				}
+			}
 			inKey, nearInKey = inKey+nearInKey, 0
 			if err == nil && handed.release != nil {
 				// it left a full lane's queue for this one, whose slot it
@@ -6237,7 +6246,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		sentMs, ownMs, retriedMs, queuedMs = 0, 0, 0, 0
 		if at := wrote.Load(); at > 0 && call.TTFT > 0 {
 			sentMs = min(max(time.Unix(0, at).Sub(start).Milliseconds(), 1), call.TTFT)
-			ownMs, retriedMs, queuedMs = splitSent(sentMs, start, firstBegan, began, asked.Load(), queued)
+			ownMs, retriedMs, queuedMs = splitSent(sentMs, start, firstBegan, began, asked.Load(), queued, beforeFirst.Milliseconds())
 		}
 		if r.Context().Err() != nil && !hw.ended {
 			// the agent went away: nobody failed, and nobody else is asked
@@ -15173,13 +15182,18 @@ var paceWords = lazyre.New(`(?i)rate.?limit|per (minute|hour|day)|\bTP[MD]\b|ple
 // splitSent tells what of sent, the ms from the request (start) to its
 // answering try's body written, was magpie's own work, the tries that
 // failed first with their pauses (from the first try's start to this
-// one's), and this try's wait for a slot (queued). asked is when the
+// one's), and time waiting for a slot outside those tries. asked is when the
 // request that went out began to (GetConn, UnixNano; 0 when unknown):
 // after it is connecting and sending the body, which is neither. #1532:
 // OpenCode Go held a try ~100 s before its 503, and the detail called the
 // whole of it magpie's.
-func splitSent(sent int64, start, firstBegan, began time.Time, asked, queued int64) (own, retried, waited int64) {
+func splitSent(sent int64, start, firstBegan, began time.Time, asked, queued, beforeFirst int64) (own, retried, waited int64) {
 	retried = min(max(began.Sub(firstBegan).Milliseconds(), 0), sent)
+	// The first try already includes its early wait in queued. A later
+	// try has only its own queue, and retried starts after that early wait.
+	if began.After(firstBegan) {
+		queued += beforeFirst
+	}
 	waited = min(max(queued, 0), sent-retried)
 	own = sent - retried - waited
 	if asked > 0 {

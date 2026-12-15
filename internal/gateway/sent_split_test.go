@@ -74,21 +74,25 @@ func TestSplitSent(t *testing.T) {
 		sent                 int64
 		first, began         int64
 		asked                int64 // ms from start; -1 unknown
-		queued               int64
+		queued, beforeFirst  int64
 		own, retried, waited int64
 	}{
 		// #1532: 104 s before the answering try's body went, ~100 s of it
 		// the try OpenCode Go held before its 503
-		{"failed try first", 104000, 30, 103000, 103900, 0, 930, 102970, 0},
-		{"one try", 200, 30, 30, 150, 0, 150, 0, 0},
-		{"slot waited for", 5200, 30, 30, 5100, 5000, 100, 0, 5000},
-		{"upload unknown", 900, 30, 30, -1, 0, 900, 0, 0},
+		{"failed try first", 104000, 30, 103000, 103900, 0, 0, 930, 102970, 0},
+		{"one try", 200, 30, 30, 150, 0, 0, 150, 0, 0},
+		{"slot waited for", 5200, 30, 30, 5100, 5000, 0, 100, 0, 5000},
+		{"upload unknown", 900, 30, 30, -1, 0, 0, 900, 0, 0},
+		{"early wait, one try", 2080, 2010, 2010, 2030, 2000, 2000, 30, 0, 2000},
+		{"early wait, retry", 2580, 2010, 2510, 2530, 0, 2000, 30, 500, 2000},
+		{"wait inside failed try", 2580, 10, 2510, 2530, 0, 0, 30, 2500, 0},
+		{"early and final waits", 2880, 2010, 2510, 2830, 300, 2000, 30, 500, 2300},
 	} {
 		asked := int64(0)
 		if c.asked >= 0 {
 			asked = at(c.asked).UnixNano()
 		}
-		own, retried, waited := splitSent(c.sent, start, at(c.first), at(c.began), asked, c.queued)
+		own, retried, waited := splitSent(c.sent, start, at(c.first), at(c.began), asked, c.queued, c.beforeFirst)
 		if own != c.own || retried != c.retried || waited != c.waited {
 			t.Errorf("%s: own %d retried %d waited %d, want %d %d %d", c.name, own, retried, waited, c.own, c.retried, c.waited)
 		}
