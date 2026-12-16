@@ -985,11 +985,9 @@ func (c *collector) flush() {
 
 func (c *collector) closeTool() {
 	if p := c.last(ToolCall); p != nil && p.Args == nil {
-		s := strings.TrimSpace(c.args.String())
-		if s == "" {
-			s = "{}"
-		}
-		p.Args = json.RawMessage(s)
+		// Match whole calls: keep objects, wrap truncated arguments and
+		// non-object JSON so a Messages tool_use always has an input object.
+		p.Args = parseArgs(c.args.String())
 		c.args.Reset()
 	}
 }
