@@ -2077,8 +2077,61 @@ type responsesDecoder struct {
 	// gave: the client was given something (text, a call, a search);
 	// dropped and unknown are the output items it wasn't, a call it had
 	// to run and a kind magpie doesn't know (noteItem)
-	gave             bool
+	gave bool
+	// Refusal deltas and snapshots describe the same content part. IDs
+	// may change between events (#2974), so use the two wire indices.
+	refusals         map[refusalAt]*strings.Builder
 	dropped, unknown []string
+}
+
+type refusalAt struct{ output, content int }
+
+// giveRefusal streams deltas immediately. A snapshot may be the only
+// copy, or finish a partial delta. Never repeat words already sent or
+// let a previous part suppress a later one (#10035).
+func (d *responsesDecoder) giveRefusal(at refusalAt, words string, delta bool, emit func(Event)) {
+	if words == "" {
+		return
+	}
+	if d.refusals == nil {
+		d.refusals = make(map[refusalAt]*strings.Builder)
+	}
+	sent := d.refusals[at]
+	if sent == nil {
+		sent = new(strings.Builder)
+		d.refusals[at] = sent
+	} else if !delta {
+		rest, ok := strings.CutPrefix(words, sent.String())
+		if !ok || rest == "" {
+			return
+		}
+		words = rest
+	}
+	d.endCall(emit)
+	sent.WriteString(words)
+	d.gave = true
+	emit(Event{Kind: KText, Text: words})
+}
+
+type refusalContent struct {
+	Type    string `json:"type"`
+	Refusal string `json:"refusal"`
+}
+
+// Some upstreams give a refusal only in a finished message.
+func (d *responsesDecoder) messageRefusals(index int, it rItem, emit func(Event)) {
+	if it.Type != "message" || !bytes.Contains(it.Content, []byte(`"refusal"`)) {
+		return
+	}
+	var parts []refusalContent
+	if decodeJSON(it.Content, &parts) != nil {
+		return
+	}
+	for j, p := range parts {
+		if p.Type == "refusal" {
+			d.giveRefusal(refusalAt{index, j}, p.Refusal, false, emit)
+		}
+	}
 }
 
 // rCall is a function_call item added before its arguments came (#3985):
@@ -2276,7 +2329,12 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 	var ev struct {
 		Type  string `json:"type"`
 		Delta string `json:"delta"`
-		Item  rItem  `json:"item"`
+		// a refusal's whole words (response.refusal.done), for an upstream
+		// that streams them without deltas
+		Refusal      string         `json:"refusal"`
+		ContentIndex int            `json:"content_index"`
+		Part         refusalContent `json:"part"`
+		Item         rItem          `json:"item"`
 		// the item an argument delta or done names, and where it sits
 		ItemID      string `json:"item_id"`
 		OutputIndex *int   `json:"output_index"`
@@ -2310,6 +2368,10 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 			emit(e)
 		}
 		return nil
+	}
+	index := 0
+	if ev.OutputIndex != nil {
+		index = *ev.OutputIndex
 	}
 	switch ev.Type {
 	case "response.created":
@@ -2348,6 +2410,14 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 		d.endCall(emit)
 		d.gave = d.gave || ev.Delta != ""
 		emit(Event{Kind: KText, Text: ev.Delta})
+	case "response.refusal.delta":
+		d.giveRefusal(refusalAt{index, ev.ContentIndex}, ev.Delta, true, emit)
+	case "response.refusal.done":
+		d.giveRefusal(refusalAt{index, ev.ContentIndex}, ev.Refusal, false, emit)
+	case "response.content_part.done":
+		if ev.Part.Type == "refusal" {
+			d.giveRefusal(refusalAt{index, ev.ContentIndex}, ev.Part.Refusal, false, emit)
+		}
 	case "response.reasoning_summary_part.added":
 		// a summary comes in parts, each a heading and its paragraph; a
 		// client given them as one text is given them apart, as the
@@ -2390,6 +2460,7 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 		}
 	case "response.output_item.done":
 		d.noteItem(ev.Item.Type)
+		d.messageRefusals(index, ev.Item, emit)
 		if ev.Item.Type == "function_call" {
 			if d.giving == nil {
 				if c := d.waitingCall(ev.Item.ID, ev.OutputIndex); c != nil {
@@ -2485,6 +2556,9 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 			emit(Event{Kind: KError, Text: why, Status: http.StatusBadGateway})
 			return nil
 		}
+		for i, it := range ev.Response.Output {
+			d.messageRefusals(i, it, emit)
+		}
 		stop := "stop"
 		if ev.Response.Status == "incomplete" {
 			stop = "length"
@@ -2499,6 +2573,12 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 				if it.Type == "function_call" || it.Type == "custom_tool_call" || it.Type == "tool_search_call" {
 					stop = "tool"
 				}
+			}
+			if stop == "stop" && len(d.refusals) > 0 {
+				// the model refused and the response completed as usual: the
+				// end is the vendor's own refusal, as an incomplete's
+				// content_filter is (#10035)
+				stop = "filter"
 			}
 		}
 		emit(Event{Kind: KStop, Stop: stop})
