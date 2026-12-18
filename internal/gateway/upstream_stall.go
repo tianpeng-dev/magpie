@@ -96,7 +96,20 @@ func (g stallGuard) try(r *http.Request) (*http.Response, error) {
 		})
 	}
 	sb := st.watch(r.Body)
-	trace := &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { st.setConn(i.Conn) }}
+	upload, _ := ctx.Value(httpUploadKey{}).(*httpUpload)
+	trace := &httptrace.ClientTrace{
+		GetConn: func(string) {
+			if upload != nil {
+				upload.getting.Store(true)
+			}
+		},
+		GotConn: func(i httptrace.GotConnInfo) {
+			st.setConn(i.Conn)
+			if upload != nil {
+				upload.count()
+			}
+		},
+	}
 	out := r.WithContext(httptrace.WithClientTrace(ctx, trace))
 	out.Body = sb
 	if r.GetBody != nil {

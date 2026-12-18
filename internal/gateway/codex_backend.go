@@ -1598,8 +1598,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			// before magpie read it (ylorn on X); an API key's goes plain
 			sent = provider.CodexCompressed(req, body)
 			// counted for the request's ledger row, as forwardOnce's are (#4456)
-			sentUp(r.Context(), sent, len(body))
-			res, err = s.client.Do(req)
+			res, err = sentUp(r.Context(), req, sent, len(body), s.client.Do)
 			res = gotDown(r.Context(), res)
 			if err == nil {
 				heardCodexCookies(cookieAcct, req, res)

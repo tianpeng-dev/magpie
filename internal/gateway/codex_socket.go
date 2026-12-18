@@ -231,12 +231,8 @@ func (t codexSocket) RoundTrip(req *http.Request) (*http.Response, error) {
 // that it is a relay's (provider.SocketRelay).
 func (t codexSocket) overSocket(req *http.Request, shun, relay bool) (*http.Response, error) {
 	overHTTP := false
-	toSocket(req.Context())
 	defer func() { sentOnSocket(req.Context(), !overHTTP) }()
 	viaHTTP := func() (*http.Response, error) {
-		if !overHTTP {
-			toHTTP(req.Context())
-		}
 		overHTTP = true
 		return t.next.RoundTrip(req)
 	}

@@ -1844,6 +1844,13 @@ another key.
 
 ### Bandwidth
 
+For an HTTP body, a dial, TLS or proxy CONNECT failure before the
+transport gets a connection contributes zero to both the row and the
+live total. The last uncompressed size stays available as `PlainBytes`.
+Once connected, the count still uses the prepared wire size even on an
+error. It does not measure a partial write. See the
+[proxy regression test](../../internal/gateway/upload_connection_test.go).
+
 Each gateway request's row keeps `UpBytes` (the bytes its tries put on the
 wire, `sentUp`) and `DownBytes` (the bytes read from the vendors' replies,
 counted per `Read` by `downCount`, so a stream is counted as it arrives and

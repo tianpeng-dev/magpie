@@ -8909,9 +8909,7 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		// (opencode_gzip.go; CorrectRoad on X)
 		sent = provider.OpenCodeCompressed(req, body)
 	}
-	// the bytes go on the wire whether the vendor answers or not, counted
-	// for the request's ledger row (#4456)
-	sentUp(ctx, sent, len(body))
+	send := func(r *http.Request) (*http.Response, error) { return p.Do(s.client, r) }
 	// a request asked again in the same ask (RetryOneAuth and the others
 	// below) goes on the wire again too, as long as it went
 	again := func(r *http.Request) (*http.Response, error) {
@@ -8919,11 +8917,10 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 		if r.ContentLength > 0 {
 			n = int(r.ContentLength)
 		}
-		sentUp(ctx, n, len(body))
-		res, err := p.Do(s.client, r)
+		res, err := sentUp(ctx, r, n, len(body), send)
 		return gotDown(ctx, res), err
 	}
-	res, err := p.Do(s.client, saidBody(p, req, body))
+	res, err := sentUp(ctx, saidBody(p, req, body), sent, len(body), send)
 	// what comes back is counted as it is read, as what went is (#4456)
 	res = gotDown(ctx, res)
 	if dict != nil {

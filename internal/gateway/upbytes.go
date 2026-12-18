@@ -27,10 +27,7 @@ type upBytes struct {
 	// images is how many inline images went by file instead, the most of
 	// any one try: a retry sends the same ones again
 	images int
-	// last is what sentUp last counted, the try's body as HTTP sends it;
-	// socket says that try went over the Responses WebSocket instead
-	// (overSocket), which counted what it was sent in its place
-	last   int
+	// socket says the last ask went over the Responses WebSocket alone.
 	socket bool
 	// ws is what the socket was written for that try so far (wroteSocket)
 	ws int
@@ -90,17 +87,44 @@ func upBytesOf(ctx context.Context) *upBytes {
 	return u
 }
 
-// sentUp is that a try went to the vendor: wire the bytes it sent
-// (len(body), or what CodexCompressed left on req), plain the body before
-// that. Read and written on the request's own goroutine — the ledger row
-// is assembled after the last try came back — so no lock.
-func sentUp(ctx context.Context, wire, plain int) {
-	if u := upBytesOf(ctx); u != nil {
-		u.addUp(wire)
-		u.plain = plain
-		u.last, u.socket, u.ws = wire, false, 0
-		u.status.Store(0)
+// One HTTP body per ask. The connection trace runs below the socket
+// upgrade, so a connection for a handshake cannot pay for a later POST.
+// A transport may acquire more than one connection for the same ask.
+type httpUpload struct {
+	wire    int
+	tally   *traffic
+	getting atomic.Bool
+	counted atomic.Bool
+}
+
+type httpUploadKey struct{}
+
+func (a *httpUpload) count() {
+	if a.counted.CompareAndSwap(false, true) && a.tally != nil {
+		a.tally.up.Add(int64(a.wire))
 	}
+}
+
+// sentUp keeps the body size before compression even when a proxy refuses
+// CONNECT. Count the HTTP body once a connection is available. Keep the
+// old estimate for senders without a connection trace, such as plugins.
+func sentUp(ctx context.Context, req *http.Request, wire, plain int, send func(*http.Request) (*http.Response, error)) (*http.Response, error) {
+	u := upBytesOf(ctx)
+	if u == nil {
+		return send(req)
+	}
+	u.plain, u.socket, u.ws = plain, false, 0
+	u.status.Store(0)
+	a := &httpUpload{wire: wire, tally: u.tally}
+	res, err := send(req.WithContext(context.WithValue(req.Context(), httpUploadKey{}, a)))
+	if !u.socket && (err == nil || !a.getting.Load()) {
+		a.count()
+	}
+	if a.counted.Load() {
+		u.wire += wire
+	}
+	u.wire += u.ws
+	return res, err
 }
 
 // wroteSocket counts a message the Responses WebSocket was sent for the
@@ -113,43 +137,12 @@ func wroteSocket(ctx context.Context, n int) {
 	}
 }
 
-// toSocket is that the try sentUp last counted goes to the Responses
-// WebSocket, which writes its own messages (wroteSocket) in place of the
-// HTTP body: the gateway's count (Traffic) takes that body back at once,
-// so a kept socket's turn isn't a burst of the whole conversation in the
-// live rate, and gives it again if the turn goes over HTTP after all
-// (toHTTP). The row's own sum is settled once, at the end (sentOnSocket).
-func toSocket(ctx context.Context) {
-	if u := upBytesOf(ctx); u != nil {
-		u.tallyUp(-u.last)
-	}
-}
-
-// toHTTP is that a try toSocket took goes over HTTP after all.
-func toHTTP(ctx context.Context) {
-	if u := upBytesOf(ctx); u != nil {
-		u.tallyUp(u.last)
-	}
-}
-
-// sentOnSocket settles that try once the socket is done with it. A turn
-// the socket answered (only) sent what the socket was written, not the
-// body sentUp counted: #5781's matrix0487 saw 13 MB a row while a kept
-// socket was sent the new input alone. One that went over HTTP after
-// all sent both.
+// When a socket falls back to HTTP, count its messages as well as
+// whatever the HTTP transport sent.
 func sentOnSocket(ctx context.Context, only bool) {
-	u := upBytesOf(ctx)
-	if u == nil {
-		return
+	if u := upBytesOf(ctx); u != nil {
+		u.socket = only
 	}
-	if only {
-		u.wire += u.ws - u.last
-		u.last = u.ws
-	} else {
-		u.wire += u.ws
-		u.last += u.ws
-	}
-	u.socket, u.ws = only, 0
 }
 
 // gotDown counts res's body for the request's ledger row as it is read
