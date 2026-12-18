@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,9 +83,23 @@ func vendorTransport(wait time.Duration) *http.Transport {
 	return t
 }
 
+// A proxy that refused this tunnel is reachable and may still accept
+// another host. Keep that distinct from a failed proxy dial (proxyDown).
+const proxyConnectWords = "HTTP proxy refused CONNECT:"
+
 func plainVendorTransport(wait time.Duration) *http.Transport {
 	return &http.Transport{
-		Proxy:                 netproxy.Func,
+		Proxy: netproxy.Func,
+		// For a refused CONNECT net/http returns only the reason phrase
+		// ("Service Unavailable"). Keep the proxy origin for failProxy:
+		// the vendor was never asked, so it neither rests nor joins a
+		// later round of busy members. Leave a successful tunnel alone.
+		OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, res *http.Response) error {
+			if res.StatusCode == http.StatusOK {
+				return nil
+			}
+			return fmt.Errorf("%s %d %s", proxyConnectWords, res.StatusCode, http.StatusText(res.StatusCode))
+		},
 		ResponseHeaderTimeout: wait,
 		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       90 * time.Second,
