@@ -3695,6 +3695,8 @@ type holdWriter struct {
 	// the agent's shape, was WorkBuddy's 400 11133 (wbModelState): the
 	// told body no longer has the code (writeVendorErrorFrom)
 	modelState bool
+	// A bare Command Code refusal can be tried at one other group member.
+	commandCodeRejected bool
 	// arrivalError keeps an upload timeout's original code and message for
 	// retry classification before writeVendorErrorFrom adds context
 	arrivalError []byte

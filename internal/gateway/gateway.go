@@ -4805,6 +4805,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 	// and those accounts
 	var writerFailed *Try
 	var poolRefusers []string
+	commandCodeLast := false
 	var other *Try                          // the first failure that wasn't an allowance run out
 	var resort *Try                         // the failure that had the members roomy left out asked after all
 	var forbade []forbidden                 // the plain 403s and 5xx rested so far (forbiddenAlike)
@@ -5435,7 +5436,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		// waited for (uk.jent on Discord): a stream stalled before its
 		// first token on a vendor's busy connection mostly starts at once
 		// on a new one. Not when a group's walk has less than that left
-		lastCut := firstToken > 0 && last && streams && !pass && !lastCutDone &&
+		lastCut := !commandCodeLast && firstToken > 0 && last && streams && !pass && !lastCutDone &&
 			(!isGroup || groupBudget-time.Since(walkBegan) >= time.Duration(firstToken)*time.Second)
 		// (held for as many asks again as the user's count has, #10287)
 		hw := newHoldWriter(w, kept.sent || !pass && (!last || lastCut || len(briefLeft) > 0 || len(strictLeft) > 0 || again < max(lastRetries, rateRetries, rulesOf(c.p).count) || other != nil || autoPicks(c) && repicked < 2 ||
@@ -6453,6 +6454,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		try.Reviewed = reviewedAs
 		watched.attempt(call, try, c.p.ID, sent, hw, capture)
+		if commandCodeLast && hw.code() >= 400 && !hw.passing {
+			// The one alternative failed too. Release its error before
+			// the last member's usual in-place retries can start.
+			hw.release()
+		}
 		// its vendor said it is overloaded (vendorOverloaded): it rests,
 		// longer each time (restOverload), and is asked no more than
 		// overloadAsks times in this request (overSpent), never again at
@@ -6961,6 +6967,24 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				try.Fail = failShape
 				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 				i--
+				continue
+			}
+		}
+		if hw.commandCodeRejected && hw.code() == http.StatusBadRequest && !last && isGroup &&
+			!commandCodeLast && !pass && !hw.refused && !hw.turnedAway && hw.mayAskAgain() &&
+			!hw.retryRules().passes(hw.code()) && hw.header.Get(answeredThereHeader) == "" &&
+			pin == "" && reviewer == "" && call.Kind == "" && !wantWhole && checkpoint == nil && !inCompaction(r.Context()) {
+			// Command Code can refuse a turn without naming a field (#9908).
+			// Give one different vendor the turn, without resting the account.
+			if next, ok := afterCommandCode(cands[i+1:], c); ok {
+				if other == nil {
+					other = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
+				}
+				try.Fail = failOther
+				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+				skipped = append(skipped, c.label()+": "+call.Error)
+				cands = append(slices.Clip(cands[:i+1]), next)
+				commandCodeLast = true
 				continue
 			}
 		}

@@ -48,6 +48,7 @@ func writeVendorErrorFrom(w http.ResponseWriter, proto, upstream provider.Protoc
 	told := upstreamTold(p.Name, res.StatusCode, res.Header, body, msg, p.IsPlugin())
 	if h := holdOf(w); h != nil {
 		h.retellAs(msg, told)
+		h.commandCodeRejected = bareCommandCodeRejection(p, res.StatusCode, body)
 		if bodyArrivalTimeout(res.StatusCode, body) {
 			h.arrivalError = append([]byte(nil), body...)
 		}
